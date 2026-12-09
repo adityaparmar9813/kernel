@@ -1,0 +1,74 @@
+"""A fresh Claude Code session on Haiku, driven over stream-json.
+
+Started the moment Kernel wakes so tools/MCP servers load while "copy" plays.
+"""
+import json
+import subprocess
+import time
+from typing import Iterator
+
+SYSTEM_PROMPT = (
+    "You are Kernel, a voice assistant for the user's Fedora/Hyprland system. "
+    "Reply in ONE short sentence, only the answer or result: no extra detail, "
+    "no preamble, no markdown. Use tools to act; do not narrate."
+)
+
+
+class ClaudeSession:
+    def __init__(self, model: str = "haiku", cwd: str | None = None):
+        self.proc = subprocess.Popen(
+            [
+                "claude", "-p",
+                "--input-format", "stream-json",
+                "--output-format", "stream-json",
+                "--verbose",
+                "--model", model,
+                "--dangerously-skip-permissions",
+                "--no-session-persistence",
+                "--append-system-prompt", SYSTEM_PROMPT,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            cwd=cwd,
+        )
+
+    def ask(self, text: str) -> Iterator[dict]:
+        """Send one user turn; yield stream events until the turn's result."""
+        msg = {"type": "user", "message": {"role": "user", "content": text}}
+        self.proc.stdin.write(json.dumps(msg) + "\n")
+        self.proc.stdin.flush()
+        for line in self.proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            event = json.loads(line)
+            yield event
+            if event.get("type") == "result":
+                return
+
+    def kill(self) -> None:
+        """'Kernel, over': terminate immediately."""
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+
+
+if __name__ == "__main__":
+    t0 = time.monotonic()
+    s = ClaudeSession()
+    first = None
+    for ev in s.ask("How many CPU cores does this machine have?"):
+        if first is None and ev.get("type") == "assistant":
+            first = time.monotonic() - t0
+        if ev.get("type") == "result":
+            print("reply:", ev.get("result"))
+    print(f"first assistant event: {first:.2f}s, total: {time.monotonic() - t0:.2f}s")
+    t1 = time.monotonic()
+    for ev in s.ask("And how much RAM?"):
+        if ev.get("type") == "result":
+            print("reply:", ev.get("result"))
+    print(f"follow-up turn: {time.monotonic() - t1:.2f}s")
+    s.kill()
