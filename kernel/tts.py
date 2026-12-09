@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from kernel import config
 
@@ -90,14 +91,25 @@ def _clean(text: str) -> str:
     return re.sub(r"[*_`#>]", "", text).strip()
 
 
+_cache_lock = threading.Lock()
+
+
 def _cached(text: str, voice: str | None) -> str:
     """Render `text` once to assets/cache and return the wav path."""
     os.makedirs(CACHE, exist_ok=True)
     engine, v = _engine_voice(voice)
     key = hashlib.sha1(f"{engine}|{v}|{config.SPEED}|{config.PITCH}|{text}".encode()).hexdigest()[:12]
     path = os.path.join(CACHE, f"{key}.wav")
-    if not os.path.exists(path):
-        _synth(text, path, voice)
+    with _cache_lock:
+        if os.path.exists(path):
+            return path
+        tmp = f"{path}.{os.getpid()}.tmp"
+        try:
+            _synth(text, tmp, voice)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
     return path
 
 
@@ -133,9 +145,12 @@ def _play(path: str, cancel: threading.Event | None) -> None:
     proc = subprocess.Popen(["pw-play", path])
     try:
         while proc.poll() is None:
-            if cancel is not None and cancel.wait(0.05):
-                proc.kill()
-                break
+            if cancel is not None:
+                if cancel.wait(0.05):
+                    proc.kill()
+                    break
+            else:
+                time.sleep(0.05)
     finally:
         proc.wait()
 

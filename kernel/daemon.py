@@ -83,8 +83,9 @@ class Daemon:
         if self.worker and self.worker.is_alive():
             self.log("trigger: ending conversation")
             self.cancel.set()
-            if self.session:
-                self.session.kill()
+            session = self.session
+            if session:
+                session.kill()
             return
         self.t0 = time.monotonic()
         self.log("trigger")
@@ -96,12 +97,13 @@ class Daemon:
     def conversation(self, cancel: threading.Event):
         self.hide_gen += 1
         self.lines = []
-        session = self.take_session()
-        self.session = session
+        session = None
         try:
+            session = self.take_session()
+            self.session = session
             self.add("kernel", config.ACK_PHRASE)
             self.log("speaking ack")
-            tts.speak(config.ACK_PHRASE, cancel, cache=True)
+            self.say(config.ACK_PHRASE, cancel, cache=True)
             while not cancel.is_set():
                 self.log("listening")
                 pcm = record_utterance(config.NO_SPEECH_TIMEOUT, cancel)
@@ -119,12 +121,21 @@ class Daemon:
                     break
                 reply = self.ask(session, text)
                 if reply and config.SPEAK_REPLIES:
-                    tts.speak(reply, cancel)
+                    self.say(reply, cancel)
+        except Exception as e:
+            self.log(f"conversation error: {e!r}")
         finally:
-            session.kill()
+            if session:
+                session.kill()
             self.session = None
             GLib.idle_add(self._hide_later, self.hide_gen)
             self.log("conversation ended")
+
+    def say(self, text: str, cancel: threading.Event, cache: bool = False):
+        try:
+            tts.speak(text, cancel, cache=cache)
+        except Exception as e:
+            self.log(f"tts failed: {e!r}")
 
     def ask(self, session: ClaudeSession, text: str) -> str | None:
         reply = None
@@ -140,9 +151,10 @@ class Daemon:
                         if block.get("type") == "tool_use":
                             self.add("tool", tool_summary(block))
                 elif kind == "result":
-                    reply = ev.get("result") or "(no reply)"
+                    reply = ev.get("result") or None
                     self.log("claude: result")
-                    self.add("kernel", reply)
+                    if reply:
+                        self.add("kernel", reply)
         except (BrokenPipeError, ValueError):
             pass  # session was killed (hotkey or "over")
         return reply
@@ -156,13 +168,16 @@ class Daemon:
         srv.listen()
         while True:
             conn, _ = srv.accept()
-            with conn:
-                cmd = conn.recv(64).decode().strip()
-            if cmd == "trigger":
-                self.trigger()
-            elif cmd == "quit":
-                GLib.idle_add(self.app.quit)
-                return
+            try:
+                with conn:
+                    cmd = conn.recv(64).decode().strip()
+                if cmd == "trigger":
+                    self.trigger()
+                elif cmd == "quit":
+                    GLib.idle_add(self.app.quit)
+                    return
+            except Exception as e:
+                self.log(f"socket command failed: {e!r}")
 
 
 def main():
@@ -174,10 +189,14 @@ def main():
         app.hold()
 
         def warm_up():
-            daemon.refill()                      # warm Claude session
-            stt.load()                           # whisper model (downloads once)
-            daemon.log("whisper model loaded")
-            tts.warm()                           # load voice, pre-render "copy"
+            for name, step in (("claude session", daemon.refill),
+                               ("whisper model", stt.load),
+                               ("tts", tts.warm)):
+                try:
+                    step()
+                    daemon.log(f"{name} ready")
+                except Exception as e:
+                    daemon.log(f"warm-up of {name} failed: {e!r}")
             daemon.log("ready")
 
         threading.Thread(target=daemon.serve, daemon=True).start()

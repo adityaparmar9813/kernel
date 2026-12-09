@@ -48,6 +48,9 @@ class ClaudeSession:
             yield event
             if event.get("type") == "result":
                 return
+        if self.proc.poll() is not None:
+            yield {"type": "result",
+                   "result": "The assistant session ended unexpectedly."}
 
     def kill(self) -> None:
         """'Kernel, over': terminate immediately."""

@@ -9,10 +9,15 @@ import sys
 # gtk4-layer-shell must load before libwayland-client; re-exec once with it
 # preloaded. Also skip the xdg-desktop-portal lookups (none runs on Hyprland).
 _LIB = "/usr/lib64/libgtk4-layer-shell.so"
-if _LIB not in os.environ.get("LD_PRELOAD", ""):
+if os.path.exists(_LIB) and _LIB not in os.environ.get("LD_PRELOAD", ""):
     os.environ["LD_PRELOAD"] = (_LIB + ":" + os.environ.get("LD_PRELOAD", "")).rstrip(":")
     os.environ["GDK_DEBUG"] = "no-portals"
     os.execv(sys.executable, sys.orig_argv)
+# Already loaded into this process; keep it out of child processes' environment.
+os.environ["LD_PRELOAD"] = ":".join(
+    p for p in os.environ.get("LD_PRELOAD", "").split(":") if p and p != _LIB)
+if not os.environ["LD_PRELOAD"]:
+    del os.environ["LD_PRELOAD"]
 
 import gi
 
