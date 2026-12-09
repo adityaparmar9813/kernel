@@ -59,6 +59,20 @@ class Daemon:
         threading.Thread(target=self.refill, daemon=True).start()
         return s
 
+    def maintain(self):
+        """Recycle the waiting warm session when it gets old."""
+        while True:
+            time.sleep(60)
+            with self.ready_lock:
+                old = (self.ready is not None
+                       and time.monotonic() - self.ready.born > config.WARM_TTL_MIN * 60)
+                if old:
+                    self.ready.kill()
+                    self.ready = None
+            if old:
+                self.log("recycling old warm session")
+                self.refill()
+
     # ---- overlay (GTK main thread only) -------------------------------
     def _render(self):
         if self.overlay is None:
@@ -200,6 +214,7 @@ def main():
             daemon.log("ready")
 
         threading.Thread(target=daemon.serve, daemon=True).start()
+        threading.Thread(target=daemon.maintain, daemon=True).start()
         threading.Thread(target=warm_up, daemon=True).start()
 
     app.connect("activate", on_activate)

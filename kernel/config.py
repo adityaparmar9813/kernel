@@ -14,4 +14,5 @@ SPEAK_REPLIES = True   # read Kernel's replies aloud
 ACK_PHRASE = "copy"    # spoken when Kernel wakes
 
 CLAUDE_MODEL = "haiku"
+WARM_TTL_MIN = 30  # recycle the waiting warm session this often, to keep it fresh
 NO_SPEECH_TIMEOUT = 8.0  # seconds of silence before the conversation ends

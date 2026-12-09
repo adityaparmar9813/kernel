@@ -16,6 +16,7 @@ SYSTEM_PROMPT = (
 
 class ClaudeSession:
     def __init__(self, model: str = "haiku", cwd: str | None = None):
+        self.born = time.monotonic()
         self.proc = subprocess.Popen(
             [
                 "claude", "-p",
