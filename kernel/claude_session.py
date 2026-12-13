@@ -3,15 +3,27 @@
 Started the moment Kernel wakes so tools/MCP servers load while "copy" plays.
 """
 import json
+import os
 import subprocess
+import sys
 import time
 from typing import Iterator
 
 SYSTEM_PROMPT = (
     "You are Kernel, a voice assistant for the user's Fedora/Hyprland system. "
     "Reply in ONE short sentence, only the answer or result: no extra detail, "
-    "no preamble, no markdown. Use tools to act; do not narrate."
+    "no preamble, no markdown. Use tools to act; do not narrate. "
+    "For apps, windows, workspaces, volume, media, brightness, Wi-Fi, Bluetooth, "
+    "locking and timers, use the kernel tools, not shell commands."
 )
+
+# Kernel's own MCP server, and only it: --strict-mcp-config keeps the user's
+# other MCP servers out, so startup stays fast and Haiku's tool list short.
+MCP_CONFIG = json.dumps({"mcpServers": {"kernel": {
+    "type": "stdio",
+    "command": sys.executable,
+    "args": [os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_server.py")],
+}}})
 
 
 class ClaudeSession:
@@ -26,6 +38,8 @@ class ClaudeSession:
                 "--model", model,
                 "--dangerously-skip-permissions",
                 "--no-session-persistence",
+                "--mcp-config", MCP_CONFIG,
+                "--strict-mcp-config",
                 "--append-system-prompt", SYSTEM_PROMPT,
             ],
             stdin=subprocess.PIPE,
@@ -34,6 +48,9 @@ class ClaudeSession:
             text=True,
             bufsize=1,
             cwd=cwd,
+            # Load Kernel's few tools up front: deferred tool search costs
+            # an extra model round trip (~1 s) on every voice turn.
+            env={**os.environ, "ENABLE_TOOL_SEARCH": "false"},
         )
 
     def ask(self, text: str) -> Iterator[dict]:

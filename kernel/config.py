@@ -16,3 +16,20 @@ ACK_PHRASE = "copy"    # spoken when Kernel wakes
 CLAUDE_MODEL = "haiku"
 WARM_TTL_MIN = 30  # recycle the waiting warm session this often, to keep it fresh
 NO_SPEECH_TIMEOUT = 8.0  # seconds of silence before the conversation ends
+
+# Spoken app names -> what launch_app should look for (desktop-entry name or id).
+APP_ALIASES = {
+    "terminal": "kitty",
+    "browser": "firefox",
+    "editor": "visual studio code",
+}
+
+# Wake word (openWakeWord). "hey_jarvis" is a stand-in until "Hey Kernel" is
+# trained; then point WAKE_MODEL at the .onnx file.
+WAKE_ENABLED = True
+WAKE_MODEL = "hey_jarvis"
+WAKE_THRESHOLD = 0.5      # 0-1: raise if it wakes by accident, lower if it misses
+WAKE_VAD_THRESHOLD = 0.5  # ignore detections that don't sound like speech; 0 = off
+# Optional second check: Whisper must also hear one of these words.
+WAKE_VERIFY = False
+WAKE_VERIFY_WORDS = ("jarvis",)
