@@ -16,6 +16,7 @@ ACK_PHRASE = "copy"    # spoken when Kernel wakes
 CLAUDE_MODEL = "haiku"
 WARM_TTL_MIN = 30  # recycle the waiting warm session this often, to keep it fresh
 NO_SPEECH_TIMEOUT = 8.0  # seconds of silence before the conversation ends
+REMIND_EVERY_HOURS = 4  # how often a pending reminder is brought up again
 
 # Spoken app names -> what launch_app should look for (desktop-entry name or id).
 APP_ALIASES = {

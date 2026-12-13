@@ -8,11 +8,12 @@ from kernel.overlay import Overlay, apply_css, GLib, Gtk  # isort: skip
 
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
 
-from kernel import audio, config, stt, tts
+from kernel import audio, config, reminders, routines, stt, tts
 from kernel.audio import record_utterance
 from kernel.claude_session import ClaudeSession
 from kernel.trigger import SOCKET_PATH
@@ -44,6 +45,7 @@ class Daemon:
         self.control_lock = threading.Lock()  # hotkey and wake word both start
         self.audio_lock = threading.Lock()  # never record while Kernel is speaking
         self.wake = WakeListener(self.on_wake, self.log)
+        self.routine_problems: list[str] = []
 
     def log(self, msg: str):
         print(f"[{time.monotonic() - self.t0:7.2f}s] {msg}", file=sys.stderr, flush=True)
@@ -79,6 +81,49 @@ class Daemon:
                 self.refill()  # no-op while a live one is waiting
             except Exception as e:
                 self.log(f"warm session upkeep failed, will retry: {e!r}")
+            try:
+                self.run_routines()
+            except Exception as e:
+                self.log(f"routines failed, will retry: {e!r}")
+
+    # ---- routines and reminders ---------------------------------------
+    def run_routines(self):
+        loaded, problems = routines.load()
+        if problems != self.routine_problems:  # log once, not every minute
+            self.routine_problems = problems
+            for problem in problems:
+                self.log(problem)
+        for r in routines.take_due(loaded):
+            self.log(f"routine {r.name!r}: {r.action}")
+            try:
+                if r.action == "say":
+                    self.announce(r.value)
+                elif r.action == "remind":
+                    reminders.add(r.value)
+                else:
+                    threading.Thread(target=self.run_command, args=(r,), daemon=True).start()
+            except Exception as e:
+                self.log(f"routine {r.name!r} failed: {e!r}")
+
+    def run_command(self, r: routines.Routine):
+        code = subprocess.run(r.value, shell=True, stdin=subprocess.DEVNULL,
+                              cwd=os.path.expanduser("~")).returncode
+        self.log(f"routine {r.name!r} exited with {code}")
+
+    def mention_reminders(self, cancel: threading.Event) -> str | None:
+        """Speak any reminders that are due; returns what was said."""
+        try:
+            due, more = reminders.take_due()
+        except Exception as e:
+            self.log(f"reminders unavailable: {e!r}")
+            return None
+        if not due:
+            return None
+        text = reminders.sentence(due, more)
+        self.add("kernel", text)
+        if config.SPEAK_REPLIES:
+            self.say(text, cancel)
+        return text
 
     # ---- overlay (GTK main thread only) -------------------------------
     def _render(self):
@@ -168,6 +213,8 @@ class Daemon:
         self.hide_gen += 1
         self.lines = []
         session = None
+        mentioned = False
+        note = ""  # tells the session what was said without it
         try:
             session = self.take_session()
             self.session = session
@@ -190,9 +237,14 @@ class Daemon:
                 self.add("user", text)
                 if stt.is_over(text):
                     break
-                reply = self.ask(session, text)
+                reply = self.ask(session, note + text)
+                note = ""
                 if reply and config.SPEAK_REPLIES:
                     self.say(reply, cancel)
+                if reply and not mentioned and not cancel.is_set():
+                    mentioned = True
+                    if said := self.mention_reminders(cancel):
+                        note = f"[You then told the user: {said}]\n"
         except Exception as e:
             self.log(f"conversation error: {e!r}")
         finally:

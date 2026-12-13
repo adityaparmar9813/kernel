@@ -14,7 +14,8 @@ SYSTEM_PROMPT = (
     "Reply in ONE short sentence, only the answer or result: no extra detail, "
     "no preamble, no markdown. Use tools to act; do not narrate. "
     "For apps, windows, workspaces, volume, media, brightness, Wi-Fi, Bluetooth, "
-    "locking and timers, use the kernel tools, not shell commands."
+    "locking, timers and reminders, use the kernel tools, not shell commands. "
+    "'Remind me to X' with a time or delay is set_timer; with none, add_reminder."
 )
 
 # Kernel's own MCP server, and only it: --strict-mcp-config keeps the user's

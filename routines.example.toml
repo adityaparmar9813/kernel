@@ -1,0 +1,19 @@
+# Copy to ~/.config/kernel/routines.toml. Changes are picked up within a minute.
+# Each routine needs a unique name, a time, and exactly one of say / remind / run.
+# `days` is optional (default: every day).
+
+[[routine]]
+name = "standup"
+at = "09:45"
+days = ["mon", "tue", "wed", "thu", "fri"]
+say = "Standup in fifteen minutes."   # spoken then; dropped if over 30 minutes late
+
+[[routine]]
+name = "vitamins"
+at = "08:00"
+remind = "take your vitamins"         # goes on the reminder list until marked done
+
+[[routine]]
+name = "backup"
+at = "22:00"
+run = "~/bin/backup.sh"               # shell command, run silently
