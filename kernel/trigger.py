@@ -2,6 +2,7 @@
 
 Bind it in Hyprland, e.g.:
     bind = SUPER, K, exec, python3 -m kernel.trigger
+    bind = SUPER SHIFT, K, exec, python3 -m kernel.trigger mute   # wake word on/off
 Uses only the stdlib so it starts fast.
 """
 import os

@@ -1,7 +1,7 @@
-"""Kernel daemon: hotkey -> "copy" -> listen -> Claude (Haiku) -> overlay + voice.
+"""Kernel daemon: hotkey or wake word -> "copy" -> listen -> Claude (Haiku) -> overlay + voice.
 
 Run:  python3 -m kernel.daemon
-Then press the hotkey (which runs `python3 -m kernel.trigger`).
+Then say the wake word, or press the hotkey (`python3 -m kernel.trigger`).
 """
 # overlay must be imported first: it re-execs with gtk4-layer-shell preloaded.
 from kernel.overlay import Overlay, apply_css, GLib, Gtk  # isort: skip
@@ -16,14 +16,17 @@ from kernel import audio, config, stt, tts
 from kernel.audio import record_utterance
 from kernel.claude_session import ClaudeSession
 from kernel.trigger import SOCKET_PATH
+from kernel.wake import WakeListener
 
 HIDE_AFTER = 3  # seconds the overlay lingers after a conversation ends
 
 
 def tool_summary(block: dict) -> str:
     inp = block.get("input", {})
-    detail = inp.get("command") or inp.get("file_path") or inp.get("pattern") or ""
-    return f"{block.get('name', 'tool')}: {detail}".strip(": ")[:80]
+    name = block.get("name", "tool").removeprefix("mcp__kernel__")
+    detail = (inp.get("command") or inp.get("file_path") or inp.get("pattern")
+              or " ".join(f"{k}={v}" for k, v in inp.items()))
+    return f"{name}: {detail}".strip(": ")[:80]
 
 
 class Daemon:
@@ -38,6 +41,9 @@ class Daemon:
         self.t0 = time.monotonic()
         self.ready: ClaudeSession | None = None
         self.ready_lock = threading.Lock()
+        self.control_lock = threading.Lock()  # hotkey and wake word both start
+        self.audio_lock = threading.Lock()  # never record while Kernel is speaking
+        self.wake = WakeListener(self.on_wake, self.log)
 
     def log(self, msg: str):
         print(f"[{time.monotonic() - self.t0:7.2f}s] {msg}", file=sys.stderr, flush=True)
@@ -60,18 +66,19 @@ class Daemon:
         return s
 
     def maintain(self):
-        """Recycle the waiting warm session when it gets old."""
+        """Recycle the waiting warm session when old; replace it if missing."""
         while True:
             time.sleep(60)
-            with self.ready_lock:
-                old = (self.ready is not None
-                       and time.monotonic() - self.ready.born > config.WARM_TTL_MIN * 60)
-                if old:
-                    self.ready.kill()
-                    self.ready = None
-            if old:
-                self.log("recycling old warm session")
-                self.refill()
+            try:
+                with self.ready_lock:
+                    if (self.ready is not None
+                            and time.monotonic() - self.ready.born > config.WARM_TTL_MIN * 60):
+                        self.log("recycling old warm session")
+                        self.ready.kill()
+                        self.ready = None
+                self.refill()  # no-op while a live one is waiting
+            except Exception as e:
+                self.log(f"warm session upkeep failed, will retry: {e!r}")
 
     # ---- overlay (GTK main thread only) -------------------------------
     def _render(self):
@@ -92,21 +99,70 @@ class Daemon:
         GLib.timeout_add_seconds(HIDE_AFTER, hide)
 
     # ---- control ------------------------------------------------------
+    def running(self) -> bool:
+        return self.worker is not None and self.worker.is_alive()
+
     def trigger(self):
         """Hotkey: start a conversation, or end the running one."""
-        if self.worker and self.worker.is_alive():
+        with self.control_lock:
+            if not self.running():
+                self.start_conversation("trigger")
+                return
             self.log("trigger: ending conversation")
             self.cancel.set()
             session = self.session
             if session:
                 session.kill()
-            return
+
+    def on_wake(self, score: float, pcm: bytes):
+        """Wake word: only ever starts a conversation, never ends one."""
+        if config.WAKE_VERIFY:
+            text = stt.transcribe(pcm)
+            if not any(w in text.lower() for w in config.WAKE_VERIFY_WORDS):
+                self.log(f"wake rejected ({score:.2f}), whisper heard {text!r}")
+                return
+        with self.control_lock:
+            # muted may have changed while Whisper was verifying
+            if not self.running() and not self.wake.muted:
+                self.start_conversation(f"wake word ({score:.2f})")
+
+    def start_conversation(self, source: str):
+        """Call with control_lock held."""
         self.t0 = time.monotonic()
-        self.log("trigger")
+        self.log(source)
+        self.wake.set_busy(True)  # close the wake mic before Kernel speaks
         self.cancel = threading.Event()
         self.worker = threading.Thread(target=self.conversation,
                                        args=(self.cancel,), daemon=True)
         self.worker.start()
+
+    def toggle_mute(self):
+        self.wake.hold()  # don't open the mic before "mic on" has been said
+        try:
+            with self.control_lock:
+                muted = self.wake.toggle_mute()
+            self.log("wake word muted" if muted else "wake word unmuted")
+            if not self.running():
+                if muted:
+                    self.announce("mic off", cache=True)
+                elif self.wake.alive():
+                    self.announce("mic on", cache=True)
+                else:
+                    self.announce("wake word unavailable", cache=True)
+        finally:
+            self.wake.release()
+
+    def announce(self, text: str, cache: bool = False):
+        """Speak outside a conversation's turn, with the wake mic closed."""
+        self.wake.hold()
+
+        def speak():
+            try:
+                self.say(text, threading.Event(), cache)
+            finally:
+                self.wake.release()
+
+        threading.Thread(target=speak, daemon=True).start()
 
     def conversation(self, cancel: threading.Event):
         self.hide_gen += 1
@@ -120,7 +176,8 @@ class Daemon:
             self.say(config.ACK_PHRASE, cancel, cache=True)
             while not cancel.is_set():
                 self.log("listening")
-                pcm = record_utterance(config.NO_SPEECH_TIMEOUT, cancel)
+                with self.audio_lock:
+                    pcm = record_utterance(config.NO_SPEECH_TIMEOUT, cancel)
                 self.log(f"audio: {audio.last_stats}")
                 if pcm is None:
                     self.log("no speech, ending")
@@ -142,12 +199,14 @@ class Daemon:
             if session:
                 session.kill()
             self.session = None
+            self.wake.set_busy(False)
             GLib.idle_add(self._hide_later, self.hide_gen)
             self.log("conversation ended")
 
     def say(self, text: str, cancel: threading.Event, cache: bool = False):
         try:
-            tts.speak(text, cancel, cache=cache)
+            with self.audio_lock:
+                tts.speak(text, cancel, cache=cache)
         except Exception as e:
             self.log(f"tts failed: {e!r}")
 
@@ -184,9 +243,18 @@ class Daemon:
             conn, _ = srv.accept()
             try:
                 with conn:
-                    cmd = conn.recv(64).decode().strip()
-                if cmd == "trigger":
+                    conn.settimeout(2)
+                    data = b""
+                    while len(data) < 4096 and (chunk := conn.recv(4096)):
+                        data += chunk
+                cmd, _, arg = data.decode().strip().partition(" ")
+                if cmd == "say":
+                    self.log(f"announcing {arg!r}")
+                    self.announce(arg)
+                elif cmd == "trigger":
                     self.trigger()
+                elif cmd == "mute":
+                    self.toggle_mute()
                 elif cmd == "quit":
                     GLib.idle_add(self.app.quit)
                     return
@@ -211,6 +279,11 @@ def main():
                     daemon.log(f"{name} ready")
                 except Exception as e:
                     daemon.log(f"warm-up of {name} failed: {e!r}")
+            if config.WAKE_ENABLED:
+                try:
+                    daemon.wake.start()
+                except Exception as e:
+                    daemon.log(f"wake word failed to start: {e!r}")
             daemon.log("ready")
 
         threading.Thread(target=daemon.serve, daemon=True).start()
