@@ -1,4 +1,4 @@
-"""Kernel's MCP server: desktop, system, timer and reminder tools for the voice session.
+"""Kernel's MCP server: desktop, system, timer, reminder and email tools for the voice session.
 
 Speaks MCP over stdio (newline-delimited JSON-RPC) with no dependencies, so it
 starts in milliseconds. Claude Code launches it; see claude_session.py.
@@ -15,7 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[0] = ROOT
 
 from kernel.tools import TOOLS, ToolError  # noqa: E402
-from kernel.tools import desktop, reminders, system, timers  # noqa: E402,F401  (registers tools)
+from kernel.tools import desktop, mail, reminders, system, timers  # noqa: E402,F401  (registers tools)
 
 PROTOCOL_VERSION = "2025-06-18"
 

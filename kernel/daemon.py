@@ -19,12 +19,13 @@ from kernel.claude_session import ClaudeSession
 from kernel.trigger import SOCKET_PATH
 from kernel.wake import WakeListener
 
-HIDE_AFTER = 3  # seconds the overlay lingers after a conversation ends
+ORB_MIN = 0.6  # seconds the activation orb shows at minimum
+HIDE_AFTER = 0.8  # seconds the overlay lingers after a conversation ends
 
 
 def tool_summary(block: dict) -> str:
     inp = block.get("input", {})
-    name = block.get("name", "tool").removeprefix("mcp__kernel__")
+    name = block.get("name", "tool").removeprefix("mcp__kernel__").removeprefix("mcp__claude-in-chrome__")
     detail = (inp.get("command") or inp.get("file_path") or inp.get("pattern")
               or " ".join(f"{k}={v}" for k, v in inp.items()))
     return f"{name}: {detail}".strip(": ")[:80]
@@ -136,12 +137,18 @@ class Daemon:
         self.lines.append((role, text))
         GLib.idle_add(self._render)
 
+    def _show_orb(self):
+        if self.overlay is None:
+            self.overlay = Overlay(self.app)
+        self.overlay.show_activating()
+        return False
+
     def _hide_later(self, gen: int):
         def hide():
             if gen == self.hide_gen and self.overlay is not None:
                 self.overlay.hide_overlay()
             return False
-        GLib.timeout_add_seconds(HIDE_AFTER, hide)
+        GLib.timeout_add(int(HIDE_AFTER * 1000), hide)
 
     # ---- control ------------------------------------------------------
     def running(self) -> bool:
@@ -218,6 +225,18 @@ class Daemon:
         try:
             session = self.take_session()
             self.session = session
+            # Always show the orb on activation; hold it briefly even when the
+            # session is already warm so it registers, longer while tools load.
+            GLib.idle_add(self._show_orb)
+            shown = time.monotonic()
+            while not cancel.is_set():
+                if session.wait_ready(0.05) and time.monotonic() - shown >= ORB_MIN:
+                    break
+                if not session.wait_ready(0) and time.monotonic() - shown > config.READY_TIMEOUT:
+                    self.log("session never became ready, continuing anyway")
+                    break
+            if cancel.is_set():
+                return
             self.add("kernel", config.ACK_PHRASE)
             self.log("speaking ack")
             self.say(config.ACK_PHRASE, cancel, cache=True)
@@ -248,11 +267,11 @@ class Daemon:
         except Exception as e:
             self.log(f"conversation error: {e!r}")
         finally:
+            GLib.idle_add(self._hide_later, self.hide_gen)  # before the slow cleanup
             if session:
                 session.kill()
             self.session = None
             self.wake.set_busy(False)
-            GLib.idle_add(self._hide_later, self.hide_gen)
             self.log("conversation ended")
 
     def say(self, text: str, cancel: threading.Event, cache: bool = False):

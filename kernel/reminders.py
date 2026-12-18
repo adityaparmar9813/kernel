@@ -3,17 +3,89 @@
 An item stays until it is marked done. It can be snoozed, and is mentioned at
 most once every REMIND_EVERY_HOURS.
 """
+import copy
 import datetime as dt
+import contextlib
+import json
+import os
+import re
 
 from kernel import config
-from kernel.storage import locked_json
+from kernel.storage import STATE_DIR, lock, write_atomic
 
-FILE = "reminders.json"
+# The list is a plain text file meant to be edited by hand:
+#   - email the landlord
+#   - call Mr. Dupur  @snooze 2026-12-18 09:00
+# Blank lines and '#' comments are kept. When each item was last mentioned is
+# bookkeeping, kept apart in STATE_DIR so the file stays clean.
+PATH = os.path.expanduser("~/.config/kernel/reminders.md")
+MENTIONED = os.path.join(STATE_DIR, "reminders.mentioned.json")
+OLD_JSON = os.path.join(STATE_DIR, "reminders.json")  # earlier format; migrated
+HEADER = ["# Kernel reminders: one per line as '- text'.",
+          "# Optional snooze: '- text  @snooze YYYY-MM-DD HH:MM'. Edit freely.", ""]
 MAX_SPOKEN = 3
 
+_LINE = re.compile(r"^\s*[-*]\s+(?:\[ \]\s+)?(.*?)\s*$")
+_SNOOZE = re.compile(r"\s+@snooze\s+(.+)$")
 
+
+def _parse_line(line: str) -> dict | None:
+    m = _LINE.match(line)
+    if not m or not m.group(1):
+        return None
+    text, until = m.group(1), None
+    if s := _SNOOZE.search(text):
+        text = text[:s.start()].strip()
+        with contextlib.suppress(ValueError):
+            until = dt.datetime.fromisoformat(s.group(1).strip()).isoformat()
+    return {"message": text, "mentioned": None, "snoozed_until": until} if text else None
+
+
+def _render(item: dict) -> str:
+    line = f"- {item['message']}"
+    if item["snoozed_until"]:
+        line += f"  @snooze {_time(item['snoozed_until']):%Y-%m-%d %H:%M}"
+    return line
+
+
+def _read(path: str, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+
+@contextlib.contextmanager
 def _store():
-    return locked_json(FILE, [])
+    """Yield the list of items under a lock; changes made to it are saved."""
+    with lock("reminders"):
+        entries: list = []  # item dicts, and raw strings for other lines
+        exists = os.path.exists(PATH)
+        if exists:
+            with open(PATH) as f:
+                for line in f.read().splitlines():
+                    entries.append(_parse_line(line) or line)
+        else:  # first run: carry over the old JSON list, if any
+            entries = [{"snoozed_until": None, **i} for i in _read(OLD_JSON, [])]
+        seen = _read(MENTIONED, {})
+        items = [e for e in entries if isinstance(e, dict)]
+        for i in items:
+            i["mentioned"] = i.get("mentioned") or seen.get(i["message"].casefold())
+        before = copy.deepcopy(items)
+        yield items
+        migrating = not exists and os.path.exists(OLD_JSON)
+        if items != before or migrating:
+            kept = [e for e in entries if not isinstance(e, dict) or any(e is i for i in items)]
+            kept += [i for i in items if not any(i is e for e in entries)]
+            lines = [e if isinstance(e, str) else _render(e) for e in kept]
+            os.makedirs(os.path.dirname(PATH), exist_ok=True)
+            write_atomic(PATH, "\n".join((HEADER if not exists else []) + lines) + "\n")
+            if migrating:
+                os.replace(OLD_JSON, OLD_JSON + ".bak")
+        marks = {i["message"].casefold(): i["mentioned"] for i in items if i["mentioned"]}
+        if marks != seen:
+            write_atomic(MENTIONED, json.dumps(marks, indent=2))
 
 
 def _time(value: str | None) -> dt.datetime | None:

@@ -11,9 +11,13 @@ SPEED = 165   # words per minute
 PITCH = 50    # 0-99
 
 SPEAK_REPLIES = True   # read Kernel's replies aloud
-ACK_PHRASE = "copy"    # spoken when Kernel wakes
+ACK_PHRASE = "copy"    # spoken when Kernel wakes, once its tools are loaded
+READY_TIMEOUT = 20     # give up waiting for the session to load its tools after this long
 
 CLAUDE_MODEL = "haiku"
+# Let Kernel drive your browser (Claude in Chrome extension): open, click, type.
+# It runs without permission prompts, signed in as you, and also reads email.
+BROWSER_CONTROL = True
 WARM_TTL_MIN = 30  # recycle the waiting warm session this often, to keep it fresh
 NO_SPEECH_TIMEOUT = 8.0  # seconds of silence before the conversation ends
 REMIND_EVERY_HOURS = 4  # how often a pending reminder is brought up again
@@ -34,3 +38,7 @@ WAKE_VAD_THRESHOLD = 0.5  # ignore detections that don't sound like speech; 0 = 
 # Optional second check: Whisper must also hear one of these words.
 WAKE_VERIFY = False
 WAKE_VERIFY_WORDS = ("jarvis",)
+
+# Email (read-only IMAP). Put the app password in ~/.config/kernel/mail_password (chmod 600).
+MAIL_HOST = "imap.gmail.com"
+MAIL_USER = "adityaparmar9815@gmail.com"
